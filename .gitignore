@@ -13,3 +13,7 @@ kaggle.json
 *.token
 hf_token
 secrets/
+runs/
+shards/
+*.pt
+*.onnx.data

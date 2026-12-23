@@ -1,0 +1,16 @@
+{
+ "name": "smoke",
+ "pools": [{"dir": "shards/smoke_u16", "generator": {"n_customers": 16, "layout": "uniform"},
+            "seeds": [0, 32], "shard_size": 16}],
+ "curriculum": [{"n": [8, 12], "steps": 20}],
+ "batch_size": 8,
+ "pomo_size": 8,
+ "lr": 1e-4,
+ "amp": false,
+ "model": {"hidden": 32, "heads": 4, "layers": 2, "ffn": 64},
+ "val": {"n": [10], "layouts": ["uniform"], "seeds": [9000, 9016], "every": 10, "batch": 16},
+ "log_every": 5,
+ "save_every": 10,
+ "workers": 2,
+ "hf": {"repo": null, "every": 0}
+}
