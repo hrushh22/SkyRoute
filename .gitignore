@@ -1,4 +1,8 @@
 NIC_env/
 __pycache__/
 *.pyc
-.vscode/
+.vscode/.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
