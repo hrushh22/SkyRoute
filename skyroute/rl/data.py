@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import time
 from dataclasses import asdict, fields
 from multiprocessing import get_context
@@ -31,7 +30,7 @@ import numpy as np
 import torch
 
 from ..energy import DroneSpec
-from ..generator import GeneratorConfig, generate
+from ..generator import GeneratorConfig, default_fleet, generate
 from ..instance import Instance, Routing
 from .env import Batch
 
@@ -214,7 +213,7 @@ class InstancePool:
         tw = self.tw[ids].gather(1, nodes[:, :, None].expand(-1, -1, 2))
         demand = self.demand[ids].gather(1, nodes)
         fixed = self.fixed_fleet[ids]
-        rule = torch.full_like(fixed, max(2, math.ceil(n / 10)))
+        rule = torch.full_like(fixed, default_fleet(n))
         n_drones = torch.where(fixed > 0, fixed, rule)
         b = Batch(time=t, demand=demand, tw=tw, coords=coords, wind=self.wind[ids],
                   n_drones=n_drones, horizon=self.horizon[ids], drone=self.drone)

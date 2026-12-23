@@ -14,7 +14,7 @@ import numpy as np
 
 from .energy import DroneSpec
 from .geometry import points_inside, rectangle, regular_polygon
-from .instance import Instance
+from .instance import Instance, compute_routing
 
 
 @dataclass(frozen=True)
@@ -30,11 +30,17 @@ class GeneratorConfig:
     demand: tuple[float, float] = (0.2, 2.5)  # kg
     tw_width: tuple[float, float] = (30.0, 120.0)  # minutes
     horizon: float = 240.0
-    n_drones: int | None = None  # default: max(2, ceil(n / 10))
+    n_drones: int | None = None  # default: default_fleet(n) = max(3, ceil(n / 10))
     drone: DroneSpec = field(default_factory=DroneSpec)
 
     def with_(self, **kw) -> GeneratorConfig:
         return replace(self, **kw)
+
+
+def default_fleet(n: int) -> int:
+    """Fleet size used when none is given. With 2 drones about 1 in 10 instances of 20
+    customers had no feasible plan for any solver; 3 drones removed those cases."""
+    return max(3, int(np.ceil(n / 10)))
 
 
 def _zones(rng: np.random.Generator, cfg: GeneratorConfig, depot: np.ndarray) -> list[np.ndarray]:
@@ -99,14 +105,22 @@ def generate(cfg: GeneratorConfig, seed: int) -> Instance:
     ang = rng.uniform(0, 2 * np.pi)
     wind = speed * np.array([np.cos(ang), np.sin(ang)])
     n = cfg.n_customers
-    n_drones = cfg.n_drones or max(2, int(np.ceil(n / 10)))
+    n_drones = cfg.n_drones or default_fleet(n)
 
     customers = _sample_points(rng, cfg, zones, n, centres)
     demand = np.round(rng.uniform(*cfg.demand, size=n), 1).clip(0.1, cfg.drone.max_payload)
     for _ in range(50):
         inst = Instance(depot, customers, demand, np.zeros((n, 2)), zones, wind,
                         n_drones, cfg.horizon, cfg.drone, name=f"seed{seed}")
-        t = inst.routing.time
+        routing = compute_routing(inst.points, zones, wind, cfg.drone.airspeed, strict=False)
+        reach = np.isfinite(routing.time[0, 1:]) & np.isfinite(routing.time[1:, 0])
+        if not reach.all():
+            # Customers walled in by overlapping zones: draw new locations.
+            customers = customers.copy()
+            customers[~reach] = _sample_points(rng, cfg, zones, int((~reach).sum()), centres)
+            continue
+        inst.__dict__["routing"] = routing  # cache it (cached_property slot)
+        t = routing.time
         width = rng.uniform(*cfg.tw_width, size=n)
         # The window must contain a time a direct sortie can meet: its end is at least the
         # direct arrival time and leaves enough time to fly home before the horizon.

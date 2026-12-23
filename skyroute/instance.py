@@ -121,7 +121,10 @@ class Instance:
         return cls.from_dict(json.loads(Path(path).read_text()))
 
 
-def compute_routing(points: np.ndarray, zones: list[np.ndarray], wind, airspeed: float) -> Routing:
+def compute_routing(
+    points: np.ndarray, zones: list[np.ndarray], wind, airspeed: float, strict: bool = True
+) -> Routing:
+    """All-pairs fastest paths. With strict=False, unreachable pairs are left as inf."""
     m = len(points)
     corners = [inflate(z) for z in zones]
     extra = np.vstack(corners) if corners else np.zeros((0, 2))
@@ -151,6 +154,6 @@ def compute_routing(points: np.ndarray, zones: list[np.ndarray], wind, airspeed:
     time_all, pred = dijkstra(g_time, directed=True, indices=np.arange(m), return_predecessors=True)
     dist_all = dijkstra(g_len, directed=True, indices=np.arange(m))
     time = time_all[:, :m]
-    if not np.all(np.isfinite(time)):
+    if strict and not np.all(np.isfinite(time)):
         raise ValueError("some nodes cannot reach each other around the no-fly zones")
     return Routing(time=time, dist=dist_all[:, :m], graph_nodes=nodes, pred=pred.astype(np.int32))

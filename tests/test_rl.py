@@ -198,7 +198,7 @@ def test_shards_and_subsampled_pool(tmp_path):
     pool = InstancePool(tmp_path / "pool")
     batch = pool.sample(5, 9, generator=torch.Generator().manual_seed(0))
     assert batch.time.shape == (5, 10, 10) and batch.demand[:, 0].eq(0).all()
-    assert batch.n_drones.eq(2).all()
+    assert batch.n_drones.eq(3).all()  # default_fleet(9)
     # a customer subset has the same fastest paths as the instance rebuilt from scratch
     write_shards(tmp_path / "one", cfg, 3, 1, workers=1, dtype=np.float64, verbose=False)
     one = InstancePool(tmp_path / "one")
