@@ -111,7 +111,7 @@ async function main() {
 
   // neural policy: absent files are reported
   const absent = new NeuralPolicy();
-  const loaded = await absent.tryLoad('model/');
+  const loaded = await absent.tryLoad('model-absent/');
   check('absent model reports "neural model not loaded yet"',
     !loaded && absent.status === 'neural model not loaded yet', absent.status);
 

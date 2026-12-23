@@ -147,8 +147,9 @@ def build_cities() -> None:
     (cities / "index.json").write_text(json.dumps(entries, indent=2))
 
 
-def build_neural_fixture(onnx_dir: Path | None, n: int = 8, seed: int = 21, steps: int = 6) -> dict:
-    """Torch decode of an UNTRAINED, seeded policy for the browser parity test.
+def build_neural_fixture(onnx_dir: Path | None, n: int = 8, seed: int = 21, steps: int = 6,
+                         checkpoint: Path | None = None) -> dict:
+    """Torch decode of a policy (seeded untrained, or `checkpoint`) for the browser parity test.
 
     Records, for rollout 0, the full log-prob vector, context and mask of the first `steps`
     decoding steps, plus the final greedy action sequence of every POMO rollout. When
@@ -161,7 +162,12 @@ def build_neural_fixture(onnx_dir: Path | None, n: int = 8, seed: int = 21, step
     from skyroute.rl.model import ModelConfig, Policy
 
     torch.manual_seed(0)
-    policy = Policy(ModelConfig()).eval()
+    if checkpoint is not None:
+        from skyroute.rl.model import load_policy
+
+        policy = load_policy(checkpoint).eval()
+    else:
+        policy = Policy(ModelConfig()).eval()
     inst = generate(GeneratorConfig(n_customers=n), seed)
     inst.name = f"neural-fixture-seed{seed}"
     if onnx_dir is not None:
@@ -195,7 +201,8 @@ def build_neural_fixture(onnx_dir: Path | None, n: int = 8, seed: int = 21, step
         "actions": [[a for a in row if a >= 0] for row in actions],
         "reward": reward,
         "sorties": [env.sorties(0, p) for p in range(pomo)],
-        "weights": "untrained, torch.manual_seed(0), default ModelConfig",
+        "weights": "trained checkpoint" if checkpoint is not None
+        else "untrained, torch.manual_seed(0), default ModelConfig",
     }
 
 
@@ -203,13 +210,15 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--onnx-out", type=Path, default=None,
                     help="also export the untrained fixture policy to ONNX in this folder")
+    ap.add_argument("--checkpoint", type=Path, default=None,
+                    help="use this trained checkpoint for the neural fixture")
     ap.add_argument("--no-neural", action="store_true", help="skip the torch policy fixture")
     args = ap.parse_args()
     DOCS_DATA.mkdir(parents=True, exist_ok=True)
     build_cities()
     fx = build_fixtures()
     if not args.no_neural:
-        fx["neural"] = build_neural_fixture(args.onnx_out)
+        fx["neural"] = build_neural_fixture(args.onnx_out, checkpoint=args.checkpoint)
     (DOCS_DATA / "fixtures.json").write_text(json.dumps(fx))
     print("wrote", DOCS_DATA)
 
