@@ -1,8 +1,9 @@
-// Pluggable neural policy run with onnxruntime-web. The files and tensor names come from
-// model/contract.json so a retrained export only needs a new contract. See docs/model/README.md.
-import { routing } from './instance.js';
-import { construct } from './solvers.js';
-import { energyWh, simulateSortie, usableWh } from './sim.js';
+// Neural policy run with onnxruntime-web. Follows model/contract.json written by
+// skyroute/rl/export_onnx.py: encoder.onnx (node, edge, glob) and decoder_step.onnx, with the
+// environment loop (context, feasibility mask, depot action 0 = close sortie) run here by
+// neuralenv.js. POMO multi-start greedy decoding, optional x8 symmetry augmentation.
+import { RolloutEnv, buildFeatures } from './neuralenv.js';
+import { fromSorties } from './sim.js';
 
 const ORT_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js';
 
@@ -16,71 +17,6 @@ export function loadScript(src) {
   });
 }
 
-const tensorOf = (ort, dtype, data, dims) => {
-  const Ctor = { float32: Float32Array, int64: BigInt64Array, bool: Uint8Array, int32: Int32Array }[dtype];
-  if (!Ctor) throw new Error(`unsupported tensor dtype ${dtype}`);
-  const arr = Ctor === BigInt64Array ? BigInt64Array.from(data, (x) => BigInt(x)) : Ctor.from(data);
-  return new ort.Tensor(dtype, arr, dims);
-};
-
-/** Feature name -> value for every node; names come from the contract. */
-function nodeFeature(inst, name, i, sc) {
-  const tm = routing(inst).time;
-  const depot = i === 0;
-  switch (name) {
-    case 'is_depot': return depot ? 1 : 0;
-    case 'x': return (depot ? inst.depot : inst.customers[i - 1])[0] / sc.area_km;
-    case 'y': return (depot ? inst.depot : inst.customers[i - 1])[1] / sc.area_km;
-    case 'demand': return depot ? 0 : inst.demand[i - 1] / inst.drone.max_payload;
-    case 'tw_start': return depot ? 0 : inst.tw[i - 1][0] / inst.horizon;
-    case 'tw_end': return depot ? 1 : inst.tw[i - 1][1] / inst.horizon;
-    case 'time_from_depot': return tm[0][i] / inst.horizon;
-    case 'time_to_depot': return tm[i][0] / inst.horizon;
-    case 'service': return depot ? 0 : inst.drone.service_min / inst.horizon;
-    default: return 0;
-  }
-}
-
-function globalFeature(inst, name) {
-  const a = inst.drone.airspeed;
-  switch (name) {
-    case 'wind_x': return inst.wind[0] / a;
-    case 'wind_y': return inst.wind[1] / a;
-    case 'n_drones': return inst.n_drones / 10;
-    case 'usable_wh': return usableWh(inst.drone) / inst.drone.battery_wh;
-    case 'max_payload': return inst.drone.max_payload / 2.5;
-    case 'horizon': return inst.horizon / 240;
-    case 'n_customers': return inst.n / 100;
-    default: return 0;
-  }
-}
-
-function contextFeature(inst, name, st) {
-  const tm = routing(inst).time;
-  switch (name) {
-    case 'payload_left': return st.payloadLeft / inst.drone.max_payload;
-    case 'energy_left': return Math.max(0, 1 - st.energyUsed / usableWh(inst.drone));
-    case 'time_now': return st.t / inst.horizon;
-    case 'cur_x': return (st.pos === 0 ? inst.depot : inst.customers[st.pos - 1])[0] / 10;
-    case 'cur_y': return (st.pos === 0 ? inst.depot : inst.customers[st.pos - 1])[1] / 10;
-    case 'time_home': return tm[st.pos][0] / inst.horizon;
-    case 'is_start': return st.pos === 0 ? 1 : 0;
-    default: return 0;
-  }
-}
-
-/** State of a partly built sortie (same bookkeeping as simulateSortie). */
-function partialState(inst, sortie, ready) {
-  const r = sortie.length ? simulateSortie(inst, sortie, ready) : null;
-  if (!r) return { payloadLeft: 0, energyUsed: 0, t: ready, pos: 0 };
-  const tm = routing(inst).time;
-  const last = r.stops[r.stops.length - 1];
-  // energy up to and including the last service, i.e. without the flight home
-  const home = tm[last.node][0];
-  const energyUsed = r.energy_wh - energyWh(inst.drone, 0, home);
-  return { payloadLeft: 0, energyUsed, t: last.leave, pos: last.node };
-}
-
 export class NeuralPolicy {
   constructor() {
     this.ready = false;
@@ -89,7 +25,7 @@ export class NeuralPolicy {
   }
 
   /**
-   * Try to load model/contract.json plus the encoder and decoder files it names.
+   * Load `${baseUrl}contract.json` and the encoder and decoder files it names.
    * `ortLib` can be injected (tests); otherwise onnxruntime-web is loaded from a CDN.
    */
   async tryLoad(baseUrl = 'model/', ortLib = null) {
@@ -97,17 +33,18 @@ export class NeuralPolicy {
       const resp = await fetch(`${baseUrl}contract.json`, { cache: 'no-cache' });
       if (!resp.ok) throw new Error('no contract');
       const contract = await resp.json();
-      if (!contract?.encoder?.file || !contract?.decoder?.file) throw new Error('contract incomplete');
+      if (!contract?.encoder?.file || !contract?.decoder_step?.file) throw new Error('contract incomplete');
       if (!ortLib) {
         if (!globalThis.ort) await loadScript(ORT_URL);
         ortLib = globalThis.ort;
+        if (ortLib.env?.wasm) ortLib.env.wasm.numThreads = 1;
       }
       this.ort = ortLib;
       this.contract = contract;
       this.encoder = await ortLib.InferenceSession.create(`${baseUrl}${contract.encoder.file}`);
-      this.decoder = await ortLib.InferenceSession.create(`${baseUrl}${contract.decoder.file}`);
+      this.decoder = await ortLib.InferenceSession.create(`${baseUrl}${contract.decoder_step.file}`);
       this.ready = true;
-      this.status = `neural model loaded (${contract.name || 'unnamed'})`;
+      this.status = `neural model loaded (${contract.format || 'skyroute policy'})`;
     } catch (e) {
       this.ready = false;
       this.status = 'neural model not loaded yet';
@@ -116,67 +53,78 @@ export class NeuralPolicy {
     return this.ready;
   }
 
-  shapeOf(section, name) {
-    return this.contract[section].inputs?.[name] ?? {};
-  }
-
-  async encode(inst) {
-    const { ort, contract } = this;
-    const n = inst.n + 1;
-    const tm = routing(inst).time;
-    const sc = { area_km: contract.scales?.area_km ?? 10 };
-    const feats = contract.features?.node ?? ['is_depot', 'x', 'y', 'demand', 'tw_start', 'tw_end'];
-    const glob = contract.features?.globals ?? ['wind_x', 'wind_y', 'n_drones', 'usable_wh'];
-    const nodeData = [];
-    for (let i = 0; i < n; i++) for (const f of feats) nodeData.push(nodeFeature(inst, f, i, sc));
-    const timeData = [];
-    const tScale = contract.scales?.time ?? inst.horizon;
-    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) timeData.push(tm[i][j] / tScale);
-    const globData = glob.map((g) => globalFeature(inst, g));
-    const available = {
-      node_feats: tensorOf(ort, 'float32', nodeData, [1, n, feats.length]),
-      time: tensorOf(ort, 'float32', timeData, [1, n, n]),
-      globals: tensorOf(ort, 'float32', globData, [1, glob.length]),
-    };
-    const feeds = {};
-    for (const name of this.encoder.inputNames) {
-      if (!(name in available)) throw new Error(`encoder input "${name}" is not provided by the demo`);
-      feeds[name] = available[name];
-    }
-    return this.encoder.run(feeds);
-  }
-
-  /** Greedy decoding with feasibility masking. Returns routes like the other solvers. */
-  async solve(inst) {
+  /**
+   * Greedy POMO decoding. Returns { routes, best, rollouts, trace } where `trace` holds the
+   * first `record` steps of rollout 0 (log-probs, context, mask) for parity tests.
+   */
+  async decode(inst, { pomo = 32, augment = false, record = 0 } = {}) {
     if (!this.ready) throw new Error(this.status);
     const { ort, contract } = this;
-    const enc = await this.encode(inst);
-    const n = inst.n + 1;
-    const ctxNames = contract.features?.context ?? ['payload_left', 'energy_left', 'time_now'];
-    const maskType = contract.decoder.mask_dtype ?? 'bool';
-    const logpName = contract.decoder.output ?? this.decoder.outputNames[0];
-    const chooser = async ({ sortie, feasible, ready }) => {
-      const st = partialState(inst, sortie, ready);
-      st.payloadLeft = sortie.length ? inst.drone.max_payload - sortie.reduce((s, c) => s + inst.demand[c - 1], 0) : inst.drone.max_payload;
-      const allowed = new Array(n).fill(0);
-      for (const c of feasible) allowed[c] = 1;
-      if (sortie.length) allowed[0] = 1; // may return to the depot to close the sortie
-      const available = {
-        context: tensorOf(ort, 'float32', ctxNames.map((c) => contextFeature(inst, c, st)), [1, ctxNames.length]),
-        mask: tensorOf(ort, maskType, allowed, [1, n]),
-        cur_idx: tensorOf(ort, 'int64', [st.pos], [1]),
+    const syms = contract.features?.augmentation?.symmetries ?? [[[1, 0], [0, 1]]];
+    const sym = augment ? syms : null;
+    const A = augment ? syms.length : 1;
+    const P = Math.min(pomo, inst.n);
+    const N = inst.n + 1;
+    const f = buildFeatures(inst, sym);
+    const encOut = await this.encoder.run({
+      node: new ort.Tensor('float32', f.node, [A, N, 10]),
+      edge: new ort.Tensor('float32', f.edge, [A, N, N, 2]),
+      glob: new ort.Tensor('float32', f.glob, [A, 4]),
+    });
+    const envs = Array.from({ length: A }, () => new RolloutEnv(inst, P));
+    for (const env of envs) for (let p = 0; p < P; p++) env.step(p, env.pomoStart(p));
+    const trace = [];
+    for (let step = 0; envs.some((e) => !e.allDone); step++) {
+      const cur = new BigInt64Array(A * P), ctx = new Float32Array(A * P * 7), mask = new Uint8Array(A * P * N);
+      envs.forEach((env, a) => {
+        for (let p = 0; p < P; p++) {
+          const s = env.r[p], o = a * P + p;
+          cur[o] = BigInt(s.cur);
+          ctx.set(env.context(p), o * 7);
+          mask.set(s.mask, o * N);
+        }
+      });
+      const feeds = {
+        emb: encOut.emb, glimpse_k: encOut.glimpse_k, glimpse_v: encOut.glimpse_v,
+        logit_k: encOut.logit_k, graph_mean: encOut.graph_mean,
+        cur: new ort.Tensor('int64', cur, [A, P]),
+        ctx: new ort.Tensor('float32', ctx, [A, P, 7]),
+        mask: new ort.Tensor('bool', mask, [A, P, N]),
       };
-      const feeds = {};
-      for (const name of this.decoder.inputNames) {
-        feeds[name] = name in available ? available[name] : enc[name];
-        if (!feeds[name]) throw new Error(`decoder input "${name}" has no source`);
+      const logp = (await this.decoder.run(feeds)).logp.data;
+      if (step < record) {
+        trace.push({ logp: Array.from(logp.subarray(0, N)), ctx: Array.from(ctx.subarray(0, 7)),
+          mask: Array.from(mask.subarray(0, N)), cur: Number(cur[0]) });
       }
-      const out = await this.decoder.run(feeds);
-      const logp = out[logpName].data;
-      let best = -1;
-      for (let i = 0; i < n; i++) if (allowed[i] && (best < 0 || logp[i] > logp[best])) best = i;
-      return best;
-    };
-    return construct(inst, chooser);
+      envs.forEach((env, a) => {
+        for (let p = 0; p < P; p++) {
+          if (env.r[p].done) continue;
+          const row = (a * P + p) * N;
+          let best = 0;
+          for (let j = 1; j < N; j++) if (logp[row + j] > logp[row + best]) best = j;
+          env.step(p, best);
+        }
+      });
+    }
+    let best = null;
+    envs.forEach((env, a) => {
+      for (let p = 0; p < P; p++) {
+        const r = env.reward(p);
+        if (!best || r > best.reward) best = { a, p, reward: r, env };
+      }
+    });
+    const rollouts = envs.map((env) => Array.from({ length: P }, (_, p) => ({
+      actions: env.r[p].actions, reward: env.reward(p), sorties: env.sorties(p), failed: env.r[p].failed,
+    })));
+    return { best, rollouts, trace, sorties: best.env.sorties(best.p), failed: best.env.r[best.p].failed };
+  }
+
+  /** Routes in the same shape as the other solvers (unserved customers become solo sorties). */
+  async solve(inst, opts = {}) {
+    const out = await this.decode(inst, opts);
+    const sorties = out.sorties.map((s) => [...s]);
+    const served = new Set(sorties.flat());
+    for (let c = 1; c <= inst.n; c++) if (!served.has(c)) sorties.push([c]);
+    return fromSorties(inst, sorties);
   }
 }

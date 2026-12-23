@@ -3,13 +3,15 @@
 Writes, under docs/data/:
   cities/sample.json   a generated instance placed over San Diego
   cities/index.json    list of every city instance file (also copies data/cities/*.json)
-  fixtures.json        Python evaluation results the browser self-test (docs/test.html) checks
+  fixtures.json        Python evaluation results the browser self-test (docs/test.html) checks,
+                       including a torch decode of an untrained policy (--onnx-out DIR exports it)
 
 Run from the repository root:  python scripts/build_demo_data.py
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import shutil
 from pathlib import Path
@@ -145,10 +147,70 @@ def build_cities() -> None:
     (cities / "index.json").write_text(json.dumps(entries, indent=2))
 
 
+def build_neural_fixture(onnx_dir: Path | None, n: int = 8, seed: int = 21, steps: int = 6) -> dict:
+    """Torch decode of an UNTRAINED, seeded policy for the browser parity test.
+
+    Records, for rollout 0, the full log-prob vector, context and mask of the first `steps`
+    decoding steps, plus the final greedy action sequence of every POMO rollout. When
+    `onnx_dir` is given the same weights are exported there (never into docs/).
+    """
+    import torch
+
+    from skyroute.rl.env import Batch, DroneEnv
+    from skyroute.rl.export_onnx import export
+    from skyroute.rl.model import ModelConfig, Policy
+
+    torch.manual_seed(0)
+    policy = Policy(ModelConfig()).eval()
+    inst = generate(GeneratorConfig(n_customers=n), seed)
+    inst.name = f"neural-fixture-seed{seed}"
+    if onnx_dir is not None:
+        other = generate(GeneratorConfig(n_customers=n), seed + 1)
+        export(policy, onnx_dir, Batch.from_instances([inst, other]))
+    batch = Batch.from_instances([inst])
+    pomo = batch.n_nodes - 1
+    env = DroneEnv(batch, pomo)
+    cache = policy.encode(batch)
+    env.step(env.pomo_start())
+    rec = []
+    with torch.no_grad():
+        while not env.all_done:
+            cur, ctx = env.context()
+            lp = policy.decoder.step(*cache, cur, ctx, env.mask)
+            if len(rec) < steps:
+                rec.append({
+                    "step": len(env.actions),
+                    "logp": lp[0, 0].tolist(),
+                    "ctx": ctx[0, 0].tolist(),
+                    "mask": env.mask[0, 0].int().tolist(),
+                    "cur": int(cur[0, 0]),
+                })
+            env.step(lp.argmax(-1))
+    actions = torch.stack(env.actions, -1)[0].tolist()  # (P, steps), -1 once finished
+    reward = env.reward[0].tolist()
+    return {
+        "instance": inst.to_dict(),
+        "pomo": pomo,
+        "records": rec,
+        "actions": [[a for a in row if a >= 0] for row in actions],
+        "reward": reward,
+        "sorties": [env.sorties(0, p) for p in range(pomo)],
+        "weights": "untrained, torch.manual_seed(0), default ModelConfig",
+    }
+
+
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--onnx-out", type=Path, default=None,
+                    help="also export the untrained fixture policy to ONNX in this folder")
+    ap.add_argument("--no-neural", action="store_true", help="skip the torch policy fixture")
+    args = ap.parse_args()
     DOCS_DATA.mkdir(parents=True, exist_ok=True)
     build_cities()
-    (DOCS_DATA / "fixtures.json").write_text(json.dumps(build_fixtures()))
+    fx = build_fixtures()
+    if not args.no_neural:
+        fx["neural"] = build_neural_fixture(args.onnx_out)
+    (DOCS_DATA / "fixtures.json").write_text(json.dumps(fx))
     print("wrote", DOCS_DATA)
 
 

@@ -663,7 +663,7 @@ async function main() {
   window.addEventListener('resize', () => mapView?.map.invalidateSize());
   syncOutputs();
   loadBenchmarks();
-  neural.tryLoad('model/').then(() => {
+  const loading = neural.tryLoad(params.get('model') || 'model/').then(() => {
     $('modelStatus').textContent = neural.ready ? neural.status : 'Neural policy: neural model not loaded yet (using greedy).';
     if (state.results.length) renderResults();
   });
@@ -675,7 +675,7 @@ async function main() {
     randomScenario(Number(params.get('seed') ?? 11));
   }
   await setMode(mode);
-  if (params.get('autosolve')) await solve();
+  if (params.get('autosolve')) { await loading; await solve(); }
   document.body.dataset.ready = '1';
 }
 main().catch((e) => { toast(String(e && e.message || e)); document.body.dataset.error = String(e && e.stack || e); });

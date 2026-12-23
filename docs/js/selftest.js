@@ -109,47 +109,53 @@ async function main() {
   }
   check(`projection round trip error ${worstProj.toExponential(1)} m (< 1 m)`, worstProj < 1, String(worstProj));
 
-  // neural policy: absent files are reported, and decoding works against a mock runtime
+  // neural policy: absent files are reported
   const absent = new NeuralPolicy();
   const loaded = await absent.tryLoad('model/');
   check('absent model reports "neural model not loaded yet"',
     !loaded && absent.status === 'neural model not loaded yet', absent.status);
 
-  const inst0 = makeInstance(fx.cases[1].instance);
-  class FakeTensor { constructor(type, data, dims) { this.type = type; this.data = data; this.dims = dims; } }
-  const seenInputs = {};
-  const mock = new NeuralPolicy();
-  mock.ort = { Tensor: FakeTensor };
-  mock.ready = true;
-  mock.contract = {
-    encoder: { file: 'e' }, decoder: { file: 'd', output: 'logp' },
-    features: { node: ['is_depot', 'x', 'y', 'demand'], globals: ['wind_x', 'wind_y'], context: ['payload_left', 'energy_left'] },
-  };
-  mock.encoder = {
-    inputNames: ['node_feats', 'time', 'globals'],
-    run: async (f) => { Object.assign(seenInputs, { enc: Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.dims])) });
-      return { emb: new FakeTensor('float32', new Float32Array(1), [1, 1, 1]) }; },
-  };
-  mock.decoder = {
-    inputNames: ['emb', 'context', 'mask'], outputNames: ['logp'],
-    run: async (f) => {
-      Object.assign(seenInputs, { dec: Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.dims])) });
-      const m = f.mask.data, lp = new Float32Array(m.length);
-      for (let i = 0; i < m.length; i++) lp[i] = m[i] ? -i : -1e9; // prefers the lowest feasible index
-      return { logp: { data: lp } };
-    },
-  };
-  const nr = await mock.solve(inst0);
-  const nev = evaluate(inst0, nr);
-  const nn = inst0.n + 1;
-  check('mock neural decode serves every customer once',
-    nev.violations.every((v) => !v.includes('not served') && !v.includes('twice')), nev.violations.join('; '));
-  check(`neural tensors follow the contract shapes ${JSON.stringify(seenInputs.dec)}`,
-    JSON.stringify(seenInputs.enc.node_feats) === JSON.stringify([1, nn, 4])
-    && JSON.stringify(seenInputs.enc.time) === JSON.stringify([1, nn, nn])
-    && JSON.stringify(seenInputs.enc.globals) === JSON.stringify([1, 2])
-    && JSON.stringify(seenInputs.dec.mask) === JSON.stringify([1, nn])
-    && JSON.stringify(seenInputs.dec.context) === JSON.stringify([1, 2]), JSON.stringify(seenInputs));
+  // JS port of the torch environment and decoder against the untrained-policy fixture
+  const modelUrl = new URLSearchParams(location.search).get('model');
+  if (fx.neural && modelUrl) await neuralParity(fx.neural, modelUrl.endsWith('/') ? modelUrl : `${modelUrl}/`);
+  else out.appendChild(Object.assign(document.createElement('div'),
+    { textContent: 'SKIP neural parity (open test.html?model=URL_OF_ONNX_FOLDER)' }));
+}
+
+async function neuralParity(nf, url) {
+  const inst = makeInstance(nf.instance);
+  const nn = new NeuralPolicy();
+  const ok = await nn.tryLoad(url);
+  check(`neural model loads from ${url}`, ok, nn.error || nn.status);
+  if (!ok) return;
+  const res = await nn.decode(inst, { pomo: nf.pomo, record: nf.records.length });
+  const rolls = res.rollouts[0];
+  let same = rolls.length === nf.actions.length;
+  rolls.forEach((r, p) => { if (JSON.stringify(r.actions) !== JSON.stringify(nf.actions[p])) same = false; });
+  check(`JS greedy action sequences equal torch for all ${nf.pomo} POMO rollouts`, same,
+    JSON.stringify(rolls.map((r) => r.actions)));
+  const rd = Math.max(...rolls.map((r, p) => Math.abs(r.reward - nf.reward[p])));
+  maxErr.reward = rd;
+  check(`rollout rewards match torch (max diff ${rd.toExponential(1)})`, rd < 1e-6, String(rd));
+  let lpErr = 0, ctxErr = 0, maskOk = true;
+  nf.records.forEach((rec, i) => {
+    const t = res.trace[i];
+    rec.logp.forEach((v, j) => { if (rec.mask[j]) lpErr = Math.max(lpErr, Math.abs(v - t.logp[j])); });
+    rec.ctx.forEach((v, j) => { ctxErr = Math.max(ctxErr, Math.abs(v - t.ctx[j])); });
+    if (JSON.stringify(rec.mask) !== JSON.stringify(t.mask) || rec.cur !== t.cur) maskOk = false;
+  });
+  maxErr.logp = lpErr; maxErr.ctx = ctxErr;
+  check(`log-probs of the first ${nf.records.length} steps match torch (max abs diff ${lpErr.toExponential(1)}, limit 1e-3)`,
+    lpErr < 1e-3, String(lpErr));
+  check(`decoder context equals torch (max diff ${ctxErr.toExponential(1)})`, ctxErr < 1e-6, String(ctxErr));
+  check('feasibility masks and current nodes equal torch', maskOk, 'mask mismatch');
+  const routes = await nn.solve(inst, { pomo: nf.pomo });
+  const ev = evaluate(inst, routes);
+  check(`neural routes evaluate: feasible=${ev.feasible} flight=${ev.flight_min.toFixed(2)} min`,
+    ev.violations.every((v) => !v.includes('not served') && !v.includes('twice')), ev.violations.join('; '));
+  const aug = await nn.decode(inst, { pomo: 4, augment: true });
+  check(`x8 augmentation runs (${aug.rollouts.length} copies, best reward ${aug.best.reward.toFixed(2)})`,
+    aug.rollouts.length === 8, '');
 }
 
 try {

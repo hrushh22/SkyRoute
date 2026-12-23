@@ -1,10 +1,30 @@
 [
   {
+    "file": "chicago_50.json",
+    "name": "chicago_50"
+  },
+  {
+    "file": "new_york_50.json",
+    "name": "new_york_50"
+  },
+  {
     "file": "sample.json",
     "name": "Sample (San Diego, generated)"
   },
   {
+    "file": "san_diego_100.json",
+    "name": "san_diego_100"
+  },
+  {
     "file": "san_diego_50.json",
     "name": "san_diego_50"
+  },
+  {
+    "file": "san_francisco_50.json",
+    "name": "san_francisco_50"
+  },
+  {
+    "file": "seattle_50.json",
+    "name": "seattle_50"
   }
 ]
