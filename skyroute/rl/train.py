@@ -10,6 +10,7 @@ Config (JSON, or YAML if PyYAML is installed), see train/configs/ for presets:
   batch_size, pomo_size, lr, lr_decay ({at: [steps], factor}), grad_clip, penalty_factor, amp;
   model: ModelConfig fields; val: {n: [...], layouts: [...], seeds: [9000, 9128], every, aug};
   log_every, save_every, max_hours; hf: {repo, repo_type, every} (needs HF_TOKEN).
+init_from: optional checkpoint path; its model weights start a fresh run (same model config).
 
 Outputs in --out: log.csv, val.csv, ckpt_last.pt, ckpt_best.pt, config.json. A run resumes
 from ckpt_last.pt when it exists.
@@ -232,6 +233,12 @@ def train(cfg: dict, out, device=None, max_steps: int | None = None, root=".",
     scaler = torch.amp.GradScaler("cuda") if amp else None
     step, best = 0, None
     last = out / "ckpt_last.pt"
+    init = cfg.get("init_from")
+    if init and not last.exists():  # warm start: weights only, fresh optimizer and step count
+        policy.load_state_dict(torch.load(init, map_location=device,
+                                          weights_only=False)["model"])
+        if verbose:
+            print(f"[train] warm start from {init}", flush=True)
     if last.exists():
         ck = torch.load(last, map_location=device, weights_only=False)
         policy.load_state_dict(ck["model"])

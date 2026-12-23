@@ -45,6 +45,8 @@ sh(sys.executable, "-m", "pip", "install", "-q", "--no-deps", "-e", str(src))
 sh(sys.executable, "-m", "pip", "install", "-q", "onnx", "onnxruntime")
 args = [sys.executable, str(src / "train" / "kaggle_train.py"), "--config", {config!r},
         "--work", "/kaggle/working", "--no-install", "--hours", {hours!r}]
+if {init_from!r}:
+    args += ["--init-from", {init_from!r}]
 if Path("/kaggle/input").exists():
     args += ["--resume-dir", "/kaggle/input"]
 sh(*args)
@@ -63,16 +65,20 @@ def kernel_name(config: str, session: int) -> str:
     return f"skyroute-{config.replace('_', '-')}-s{session}"
 
 
-def push(config: str, session: int, hours: float, dry_run: bool) -> None:
+def push(config: str, session: int, hours: float, dry_run: bool,
+         init_from: str | None = None) -> None:
     commit = git("rev-parse", "HEAD")
     if git("branch", "-r", "--contains", commit) == "":
         sys.exit("HEAD is not pushed to GitHub yet: push first, the job clones the public repo")
     name = kernel_name(config, session)
     folder = WORK / name
     folder.mkdir(parents=True, exist_ok=True)
-    code = TEMPLATE.format(commit=commit, repo=REPO_URL, config=config, hours=str(hours))
+    code = TEMPLATE.format(commit=commit, repo=REPO_URL, config=config, hours=str(hours),
+                           init_from=init_from)
     (folder / "job.py").write_text(code)
     sources = [f"{USER}/{kernel_name(config, session - 1)}"] if session > 1 else []
+    if init_from:  # the earlier run's kernel output provides the starting weights
+        sources.append(f"{USER}/{kernel_name(init_from, 1)}")
     meta = {
         "id": f"{USER}/{name}",
         "title": name,
@@ -114,6 +120,7 @@ def main() -> None:
     ap.add_argument("config", help="preset name in train/configs")
     ap.add_argument("--session", type=int, default=1)
     ap.add_argument("--hours", type=float, default=11.0, help="training budget for the session")
+    ap.add_argument("--init-from", help="preset name of a finished run to start weights from")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--fetch", action="store_true")
     ap.add_argument("--dest", type=Path, default=ROOT / "runs" / "kaggle")
@@ -124,7 +131,7 @@ def main() -> None:
     elif a.fetch:
         fetch(a.config, a.session, a.dest)
     else:
-        push(a.config, a.session, a.hours, a.dry_run)
+        push(a.config, a.session, a.hours, a.dry_run, a.init_from)
 
 
 if __name__ == "__main__":

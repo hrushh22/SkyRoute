@@ -253,3 +253,31 @@ def test_masks_admit_greedy_baseline_solutions():
         assert float(env.flight[0, 0]) == pytest.approx(ev.flight_min, abs=1e-6)
         checked += 1
     assert checked > 0
+
+
+def test_warm_start_loads_weights_only(tmp_path):
+    """init_from starts a fresh run (step 0, new optimizer) from another run's model weights."""
+    import json
+    from pathlib import Path
+
+    from skyroute.rl.train import load_config, train
+
+    cfg_path = Path(__file__).resolve().parents[1] / "train" / "configs" / "smoke.json"
+    cfg = load_config(cfg_path)
+    cfg["pools"][0]["dir"] = str(tmp_path / "shards")
+    cfg["curriculum"] = [{"n": 8, "steps": 2}]
+    cfg["val"]["every"] = 0
+    cfg["workers"] = 1
+    first = tmp_path / "a"
+    train(cfg, first, root=str(tmp_path))
+    ck = torch.load(first / "ckpt_last.pt", weights_only=False)
+    cfg2 = json.loads(json.dumps(cfg))
+    cfg2["init_from"] = str(first / "ckpt_last.pt")
+    cfg2["curriculum"] = [{"n": 8, "steps": 1}]
+    cfg2["lr"] = 0.0  # the one step cannot change the weights, so they must equal the init
+    second = tmp_path / "b"
+    res = train(cfg2, second, root=str(tmp_path))
+    assert res["step"] == 1
+    ck2 = torch.load(second / "ckpt_last.pt", weights_only=False)
+    for k, v in ck["model"].items():
+        assert torch.equal(v, ck2["model"][k])

@@ -70,6 +70,8 @@ def main(argv=None):
     ap.add_argument("--no-install", action="store_true")
     ap.add_argument("--resume-dir", help="folder holding a previous session's ckpt_last.pt "
                     "(e.g. an attached Kaggle kernel output); used before the Hub")
+    ap.add_argument("--init-from", help="name of an earlier run (e.g. n20) whose ckpt_best.pt in "
+                    "--resume-dir starts this run's weights")
     args = ap.parse_args(argv)
 
     work = Path(args.work).resolve()
@@ -125,6 +127,14 @@ def main(argv=None):
         except Exception as e:  # first run: repo or folder does not exist yet
             print(f"[kaggle] nothing to resume ({type(e).__name__})", flush=True)
 
+    if args.init_from and args.resume_dir and not (out / "ckpt_last.pt").exists():
+        found = sorted(Path(args.resume_dir).rglob(f"{args.init_from}/ckpt_best.pt"))
+        if found:
+            cfg["init_from"] = str(found[0])
+            print(f"[kaggle] warm start from {found[0]}", flush=True)
+        else:
+            print(f"[kaggle] WARNING: no {args.init_from}/ckpt_best.pt under {args.resume_dir}",
+                  flush=True)
     cfg["workers"] = args.workers
     # Pools are generated inside train(); count that time against the budget too.
     cfg["max_hours"] = max(0.1, args.hours - (time.time() - t0) / 3600)
