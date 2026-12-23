@@ -2,7 +2,7 @@
 name = "skyroute"
 version = "0.1.0"
 description = "Learned routing for constrained drone delivery, benchmarked against OR-Tools and PyVRP"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = ["numpy>=1.26", "scipy>=1.11"]
 
 [project.optional-dependencies]
