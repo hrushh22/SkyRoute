@@ -124,3 +124,32 @@ def test_ortools_reports_failure_cleanly():
     sol, info = solve_ortools(inst, 1.0)
     ev = evaluate(inst, sol)
     assert ev.feasible == info["feasible"]
+
+
+def test_local_search_improves_and_stays_feasible():
+    from skyroute.baselines.local_search import improve
+
+    inst = small(10_001)
+    sol = solve_greedy(inst)
+    before = evaluate(inst, sol)
+    out, info = improve(inst, sol, time_limit_s=3.0)
+    after = evaluate(inst, out)
+    assert after.feasible, after.violations
+    assert after.flight_min <= before.flight_min + 1e-9
+    assert info["end"] == pytest.approx(after.flight_min)
+
+
+def test_local_search_fixes_a_deliberately_bad_order():
+    from skyroute.baselines.local_search import improve
+
+    for seed in range(10_002, 10_030):
+        inst = small(seed, n=8, n_drones=8)
+        order = sorted(range(1, inst.n + 1), key=lambda c: inst.tw[c - 1, 1])
+        bad = Solution.from_sorties(inst, [[c] for c in order])  # one sortie per customer
+        if evaluate(inst, bad).feasible:
+            break
+    else:
+        pytest.skip("no feasible one-sortie-per-customer plan found")
+    out, info = improve(inst, bad, time_limit_s=3.0)
+    assert evaluate(inst, out).feasible
+    assert info["end"] < info["start"]

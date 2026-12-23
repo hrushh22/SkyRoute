@@ -12,9 +12,11 @@ Methods
 - pyvrp_1s / pyvrp_10s: PyVRP from scratch, then energy repair.
 - neural: the policy, greedy POMO decoding with x8 symmetry augmentation.
 - neural_sample: the greedy decode plus 16 rounds of sampled POMO rollouts; best plan kept.
-- warm_1s / warm_10s: PyVRP started from the neural plan, then energy repair.
-- hybrid_1s: the best plan (by the checker) among neural and warm_1s. Picking the best of two
-  checked plans is legitimate at inference time; the components are reported on their own too.
+- warm_1s / warm_10s: PyVRP started from the neural plan, then energy repair (ablation: PyVRP
+  ignores energy, so this does not help).
+- neural_ls_2s / neural_ls_10s: the neural plan polished by an energy-exact local search
+  (relocate, swap, 2-opt), each move accepted only if the checker confirms it is feasible and
+  shorter. This is the hybrid.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from pathlib import Path
 import numpy as np
 
 from skyroute import GeneratorConfig, Instance, evaluate, generate
-from skyroute.baselines import solve_greedy
+from skyroute.baselines import improve, solve_greedy
 
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = ["set", "n", "layout", "instance", "method", "feasible", "flight_min", "energy_wh",
@@ -94,13 +96,16 @@ def run(args) -> list[dict]:
             t = time.perf_counter()
             wsol, _ = solve_pyvrp(inst, lim, seed=0, initial_sorties=nsol.sorties)
             warm[lim] = add(f"warm_{lim}s", wsol, nsec + time.perf_counter() - t)
-        # Portfolio: keep the better checked plan of the two.
-        wsol, wev = warm[1]
-        cands = [(nev, nsol), (wev, wsol)]
-        feas = [(e.flight_min, s) for e, s in cands if e.feasible]
-        best = min(feas, key=lambda x: x[0])[1] if feas else nsol
-        last_warm = next(r for r in reversed(rows) if r["method"] == "warm_1s")
-        add("hybrid_1s", best, last_warm["seconds"])
+        # Hybrid: energy-exact local search polishes the neural plan (every accepted plan is
+        # checked by evaluate, so it can only get shorter). PyVRP warm starts are kept above as an
+        # ablation: PyVRP ignores energy, so starting it from the neural plan does not help.
+        for lim in (2, 10):
+            t = time.perf_counter()
+            if nev.feasible:
+                lsol, _ = improve(inst, nsol, time_limit_s=lim)
+            else:
+                lsol = nsol
+            add(f"neural_ls_{lim}s", lsol, nsec + time.perf_counter() - t)
         print(f"{set_name:28s} {inst.name:18s} done", flush=True)
     return rows
 
@@ -111,8 +116,8 @@ def summarize(rows: list[dict]) -> str:
     by = defaultdict(lambda: defaultdict(dict))
     for r in rows:
         by[r["set"]][r["instance"]][r["method"]] = r
-    methods = ["greedy", "pyvrp_1s", "pyvrp_10s", "neural", "neural_sample", "warm_1s",
-               "warm_10s", "hybrid_1s"]
+    methods = ["greedy", "pyvrp_1s", "pyvrp_10s", "neural", "neural_sample", "neural_ls_2s",
+               "neural_ls_10s", "warm_1s", "warm_10s"]
     out = []
     for set_name, insts in by.items():
         k = len(insts)

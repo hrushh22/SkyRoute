@@ -6,5 +6,6 @@ Solvers with heavy dependencies (PyVRP, OR-Tools) are imported from their own mo
 
 from .greedy import repair_energy, solve_greedy
 from .legacy_ga import solve_legacy_ga
+from .local_search import improve
 
-__all__ = ["repair_energy", "solve_greedy", "solve_legacy_ga"]
+__all__ = ["improve", "repair_energy", "solve_greedy", "solve_legacy_ga"]
