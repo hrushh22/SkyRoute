@@ -133,6 +133,7 @@ def test_local_search_improves_and_stays_feasible():
     sol = solve_greedy(inst)
     before = evaluate(inst, sol)
     out, info = improve(inst, sol, time_limit_s=3.0)
+    assert info.get("note") != "infeasible"  # a feasible plan must be recognised as such
     after = evaluate(inst, out)
     assert after.feasible, after.violations
     assert after.flight_min <= before.flight_min + 1e-9
