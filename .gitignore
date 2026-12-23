@@ -6,3 +6,10 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 dist/
+# secrets never belong in this repo
+.env
+.env.*
+kaggle.json
+*.token
+hf_token
+secrets/
