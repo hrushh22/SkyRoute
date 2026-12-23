@@ -1,0 +1,23 @@
+{
+ "name": "n20",
+ "pools": [{"dir": "shards/u32", "generator": {"n_customers": 32, "layout": "uniform"},
+            "seeds": [0, 4500]},
+           {"dir": "shards/c32", "generator": {"n_customers": 32, "layout": "clustered"},
+            "seeds": [4500, 9000]}],
+ "curriculum": [{"n": 20, "steps": 30000}],
+ "batch_size": 64,
+ "pomo_size": 20,
+ "lr": 1e-4,
+ "lr_decay": {"at": [25000], "factor": 0.1},
+ "grad_clip": 1.0,
+ "penalty_factor": 2.0,
+ "amp": true,
+ "model": {"hidden": 128, "heads": 8, "layers": 6, "ffn": 512},
+ "val": {"n": [20], "layouts": ["uniform", "clustered"], "seeds": [9000, 9128],
+         "every": 1000, "aug": 1, "batch": 128},
+ "log_every": 100,
+ "save_every": 1000,
+ "max_hours": 11.0,
+ "workers": 4,
+ "hf": {"repo": null, "repo_type": "model", "every": 2000}
+}

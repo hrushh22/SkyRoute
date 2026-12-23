@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkyRoute: drone delivery routing demo</title>
+<meta name="description" content="Plan multi-drone deliveries around no-fly zones and wind, compare solvers, and export QGroundControl missions. Runs entirely in your browser.">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<a class="skip" href="#stage">Skip to the map</a>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><path d="M4 22 L28 8 L18 28 L15 18 Z" fill="#4cc9f0"/></svg>
+    <div><h1>SkyRoute</h1><p>Multi-drone delivery routing around no-fly zones and wind</p></div>
+  </div>
+  <div class="tabs" role="tablist" aria-label="Demo mode">
+    <button role="tab" id="tab-sandbox" aria-selected="true" aria-controls="stage" data-mode="sandbox">Sandbox</button>
+    <button role="tab" id="tab-city" aria-selected="false" aria-controls="stage" data-mode="city">City</button>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="panel controls" aria-label="Scenario controls">
+    <section data-for="city" hidden>
+      <h2>City</h2>
+      <label for="citySel">Instance</label>
+      <select id="citySel"></select>
+      <p class="hint" id="cityInfo"></p>
+    </section>
+
+    <section data-for="sandbox">
+      <h2>Draw</h2>
+      <div class="tools" role="group" aria-label="Drawing tool">
+        <button class="tool" data-tool="add" aria-pressed="true" title="Click the map to add a drop-off">Drop-off</button>
+        <button class="tool" data-tool="rect" aria-pressed="false" title="Drag to draw a rectangular no-fly zone">Rectangle zone</button>
+        <button class="tool" data-tool="circle" aria-pressed="false" title="Drag from the centre to draw a circular no-fly zone">Circle zone</button>
+        <button class="tool" data-tool="depot" aria-pressed="false" title="Click to move the depot">Move depot</button>
+        <button class="tool" data-tool="erase" aria-pressed="false" title="Click a drop-off or zone to delete it">Erase</button>
+      </div>
+      <div class="row">
+        <button id="randomBtn" class="ghost">Random scenario</button>
+        <button id="clearBtn" class="ghost">Clear</button>
+      </div>
+      <div class="field">
+        <label for="parcel">Parcel weight <output id="parcelOut" for="parcel"></output></label>
+        <input id="parcel" type="range" min="0.2" max="2.5" step="0.1" value="0.5">
+      </div>
+      <div class="field">
+        <label for="deadline">Delivery deadline <output id="deadlineOut" for="deadline"></output></label>
+        <input id="deadline" type="range" min="40" max="240" step="5" value="200">
+      </div>
+    </section>
+
+    <section>
+      <h2>Fleet and wind</h2>
+      <div class="field">
+        <label for="drones">Drones <output id="dronesOut" for="drones"></output></label>
+        <input id="drones" type="range" min="1" max="8" step="1" value="2">
+      </div>
+      <div class="field">
+        <label for="windSpeed">Wind speed <output id="windSpeedOut" for="windSpeed"></output></label>
+        <input id="windSpeed" type="range" min="0" max="40" step="1" value="12">
+      </div>
+      <div class="field">
+        <label for="windDir">Wind from <output id="windDirOut" for="windDir"></output></label>
+        <input id="windDir" type="range" min="0" max="359" step="1" value="270">
+      </div>
+    </section>
+
+    <section>
+      <button id="solveBtn" class="primary">Solve</button>
+      <p id="status" class="status" role="status" aria-live="polite">Add drop-offs and press Solve.</p>
+      <p id="modelStatus" class="hint"></p>
+    </section>
+  </aside>
+
+  <section class="stage panel" id="stage" aria-label="Map">
+    <div id="map" class="canvas" hidden></div>
+    <svg id="sandbox" class="canvas" viewBox="0 0 10 10" role="img" aria-label="Sandbox map, 10 by 10 kilometres. Click to add drop-offs, drag to draw no-fly zones."></svg>
+    <div class="legend" id="legend" aria-hidden="true"></div>
+    <div class="player" id="player" hidden>
+      <button id="playBtn" aria-label="Play or pause the flight animation">Pause</button>
+      <input id="scrub" type="range" min="0" max="100" step="0.1" value="0" aria-label="Simulation time">
+      <output id="clock" for="scrub">t = 0 min</output>
+      <label class="inline" for="speed">Speed
+        <select id="speed"><option value="6">6 min/s</option><option value="12" selected>12 min/s</option><option value="25">25 min/s</option><option value="60">60 min/s</option></select>
+      </label>
+    </div>
+  </section>
+
+  <section class="panel results" id="results" aria-label="Results">
+    <h2>Results</h2>
+    <div id="resultsEmpty" class="empty">No solution yet.</div>
+    <div id="resultsBody" hidden>
+      <table class="tbl" id="solverTable">
+        <caption class="sr">Solver comparison. Select a row to show its routes.</caption>
+        <thead><tr><th scope="col">Solver</th><th scope="col" class="num">Flight min</th><th scope="col" class="num">Makespan</th><th scope="col" class="num">Sorties</th><th scope="col" class="num">ms</th><th scope="col">Status</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <ul id="violations" class="viol"></ul>
+      <h3>Energy per sortie <span class="sub">vs usable battery</span></h3>
+      <div id="energy" class="energy"></div>
+      <h3>Timeline <span class="sub">sorties per drone, minutes</span></h3>
+      <div id="gantt" class="gantt"></div>
+      <h3>Export</h3>
+      <div class="row">
+        <label class="sr" for="sortieSel">Sortie to export</label>
+        <select id="sortieSel"></select>
+        <button id="downloadBtn" class="primary small">Download .plan</button>
+      </div>
+      <p class="hint">QGroundControl mission (PX4 multirotor, 60 m): takeoff, waypoints around zones, hover and gripper release at each stop, return to launch. Zones become exclusion geofences.</p>
+    </div>
+    <div id="bench" hidden>
+      <h3>Benchmarks <span class="sub">precomputed</span></h3>
+      <div id="benchTable" class="scroll"></div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <p>Simplified energy and wind model; not flight-tested. Map data &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors.
+  <a href="test.html">Self-test</a></p>
+</footer>
+<div id="toast" class="toast" role="alert" hidden></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

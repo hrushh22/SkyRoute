@@ -1,4 +1,19 @@
 NIC_env/
 __pycache__/
 *.pyc
-.vscode/
+.vscode/.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+# secrets never belong in this repo
+.env
+.env.*
+kaggle.json
+*.token
+hf_token
+secrets/
+runs/
+shards/
+*.pt
+*.onnx.data
