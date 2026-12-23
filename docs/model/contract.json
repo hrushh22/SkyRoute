@@ -1,0 +1,256 @@
+{
+ "format": "skyroute-policy/1",
+ "opset": 17,
+ "model": {
+  "hidden": 128,
+  "heads": 8,
+  "layers": 6,
+  "ffn": 512,
+  "edge_hidden": 16,
+  "clip": 10.0,
+  "edge_bias": true
+ },
+ "encoder": {
+  "file": "encoder.onnx",
+  "inputs": {
+   "node": [
+    "B",
+    "N",
+    10
+   ],
+   "edge": [
+    "B",
+    "N",
+    "N",
+    2
+   ],
+   "glob": [
+    "B",
+    4
+   ]
+  },
+  "outputs": {
+   "emb": [
+    "B",
+    "N",
+    128
+   ],
+   "glimpse_k": [
+    "B",
+    "N",
+    128
+   ],
+   "glimpse_v": [
+    "B",
+    "N",
+    128
+   ],
+   "logit_k": [
+    "B",
+    "N",
+    128
+   ],
+   "graph_mean": [
+    "B",
+    128
+   ]
+  },
+  "dtype": "float32"
+ },
+ "decoder_step": {
+  "file": "decoder_step.onnx",
+  "inputs": {
+   "emb": [
+    "B",
+    "N",
+    128
+   ],
+   "glimpse_k": [
+    "B",
+    "N",
+    128
+   ],
+   "glimpse_v": [
+    "B",
+    "N",
+    128
+   ],
+   "logit_k": [
+    "B",
+    "N",
+    128
+   ],
+   "graph_mean": [
+    "B",
+    128
+   ],
+   "cur": [
+    "B",
+    "R",
+    "int64"
+   ],
+   "ctx": [
+    "B",
+    "R",
+    7
+   ],
+   "mask": [
+    "B",
+    "R",
+    "N",
+    "bool"
+   ]
+  },
+  "outputs": {
+   "logp": [
+    "B",
+    "R",
+    "N"
+   ]
+  },
+  "notes": "masked entries are about -1e+09; action 0 = return to depot, j >= 1 = visit customer j"
+ },
+ "features": {
+  "nodes": "node 0 is the depot, 1..n customers (same order as the time matrix)",
+  "node": [
+   "x = (px - min_x) / S, S = max(range_x, range_y) over all nodes",
+   "y = (py - min_y) / S",
+   "demand / max_payload (depot 0)",
+   "tw_start / horizon (depot 0)",
+   "tw_end / horizon (depot 1)",
+   "T[0,i] / horizon",
+   "T[i,0] / horizon",
+   "T[0,i] / Tmax",
+   "T[i,0] / Tmax",
+   "depot flag"
+  ],
+  "edge": [
+   "T[i,j] / horizon",
+   "T[i,j] / Tmax"
+  ],
+  "Tmax": "largest entry of the time matrix T (minutes)",
+  "glob": [
+   "wind_x / airspeed",
+   "wind_y / airspeed",
+   "n_drones / n",
+   "endurance / mean_i(T[0,i] + T[i,0]), endurance = usable_wh * 60 / (power_coef * (empty_mass + max_payload) ** 1.5) minutes"
+  ],
+  "augmentation": {
+   "symmetries": [
+    [
+     [
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    [
+     [
+      0.0,
+      1.0
+     ],
+     [
+      1.0,
+      0.0
+     ]
+    ],
+    [
+     [
+      -1.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    [
+     [
+      0.0,
+      1.0
+     ],
+     [
+      -1.0,
+      0.0
+     ]
+    ],
+    [
+     [
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      -1.0
+     ]
+    ],
+    [
+     [
+      0.0,
+      -1.0
+     ],
+     [
+      1.0,
+      0.0
+     ]
+    ],
+    [
+     [
+      -1.0,
+      0.0
+     ],
+     [
+      0.0,
+      -1.0
+     ]
+    ],
+    [
+     [
+      0.0,
+      -1.0
+     ],
+     [
+      -1.0,
+      0.0
+     ]
+    ]
+   ],
+   "rule": "x' = M @ (x - 0.5, y - 0.5) + 0.5 and wind' = M @ wind; time matrix unchanged"
+  }
+ },
+ "context": [
+  "(max_payload - payload of open sortie) / max_payload",
+  "time / horizon, clipped to [0, 2]: time after service at the current customer if a sortie is open, else the ready time of the next drone",
+  "energy of the open sortie if it flew home now / usable_wh (0 if none open)",
+  "earliest ready time of the other drones / horizon, clipped to [0, 2] (falls back to time if there is no other drone)",
+  "open-sortie flag",
+  "unserved customers / n",
+  "customers in the open sortie / L, L = min(n, floor((max_payload + 1e-6) / min demand) + 1)"
+ ],
+ "env": {
+  "tolerance": 1e-06,
+  "power_wh_per_min": "power_coef * (empty_mass + m) ** 1.5 / 60",
+  "next_drone": "lowest ready time, ties to the lowest index; ready = land + swap_min",
+  "departure": "max(ready, tw_start[first] - T[0, first])",
+  "mask": "unserved, payload + d_j <= max_payload, arrival <= tw_end_j, sortie energy with j (all earlier segments carry d_j too) <= usable_wh, max(arrival, tw_start_j) + service + T[j,0] <= horizon; depot only if a sortie is open",
+  "drone_default": {
+   "airspeed": 1.0,
+   "empty_mass": 2.0,
+   "max_payload": 2.5,
+   "battery_wh": 300.0,
+   "reserve": 0.2,
+   "power_coef": 70.7,
+   "service_min": 1.0,
+   "swap_min": 5.0
+  }
+ },
+ "verification": {
+  "encoder_max_abs_err": 2.1457672119140625e-06,
+  "decoder_max_abs_err": 5.7220458984375e-06,
+  "n_nodes": 13,
+  "instances": 2
+ }
+}

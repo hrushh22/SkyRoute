@@ -1,7 +1,6 @@
 # Neural model slot
 
-Trained weights are not part of the repository yet. Until `contract.json` exists in this folder
-the demo shows "neural model not loaded yet" and uses the greedy and local-search solvers.
+This folder holds the exported n=50 policy (`encoder.onnx`, `decoder_step.onnx`, `contract.json`, 5.5 MB). If `contract.json` is missing the demo shows "neural model not loaded yet" and uses the greedy and local-search solvers.
 
 To enable the neural solver, export a checkpoint here:
 

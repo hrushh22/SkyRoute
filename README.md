@@ -70,7 +70,32 @@ PyVRP's own plans broke the battery limit on 29 of these 30 instances before rep
 
 ### Learned policy
 
-_Training in progress; this section is filled from [results/eval](results/eval) once the run ends._
+One policy, trained at n=50 (warm-started from n=20, 14k steps, about 2.6 free T4 hours), is evaluated
+on held-out seeds (10 per setting) and on six real-city instances. Numbers are the mean flight-time
+gap against PyVRP given 10 s per instance; negative is shorter. Every plan is scored by the same
+checker. Greedy and PyVRP rows count only feasible plans.
+
+| Setting | Greedy | Neural (0.1-1 s) | Neural + local search (2-11 s) | Feasible (neural) |
+|---|---|---|---|---|
+| uniform, n=20 | +3.3% | -6.7% | -7.4% | 10/10 |
+| clustered, n=20 | +3.1% | -9.1% | -10.4% | 10/10 |
+| uniform, n=50 | +12.4% | -4.9% | -5.7% | 10/10 |
+| clustered, n=50 | +7.4% | -9.6% | -10.2% | 10/10 |
+| uniform, n=100 (not trained on) | +12.2% | -4.2% | -5.0% | 10/10 |
+| clustered, n=100 (not trained on) | +8.8% | -6.7% | -7.7% | 10/10 |
+| six real cities, n=50-100 | +13.0% | -4.2% | -4.6% | 6/6 |
+
+Full tables, including sampling and PyVRP warm-start variants: [results/eval_n50w](results/eval_n50w).
+Training curves: [results/training/n50w](results/training/n50w).
+
+Read these numbers with care:
+
+- PyVRP does not model payload-dependent battery drain. Its plans are repaired afterwards by splitting
+  sorties that run out of battery, so the baseline is not an energy-aware optimum. PyVRP found a
+  feasible plan on only 7/10 and 8/10 of the n=100 instances; the gaps there use the instances it solved.
+- The energy and wind models are simplified and have not been flight-tested.
+- The n=100 rows are zero-shot: the policy never trained at that size.
+- Ten seeds per setting is a small sample; treat differences of about one point as noise.
 
 ## Demo
 
